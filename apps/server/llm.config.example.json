@@ -1,0 +1,77 @@
+{
+  "_readme": [
+    "Copy to llm.config.json. Providers are tried top-to-bottom; when one runs out of tokens, hits a rate limit, or errors, the next one takes over automatically.",
+    "Any OpenAI-compatible endpoint works. Put API keys in server/.env and reference them with apiKeyEnv.",
+    "Optional per provider: tasks (limit to [\"interview\",\"evaluate\",\"question\",\"resume\",\"report\"]), dailyTokenLimit, dailyRequestLimit, requestsPerMinute, contextWindow, maxOutputTokens, jsonMode, timeoutMs, headers, extraBody, enabled.",
+    "Model ids change often: verify them against each provider's current model list (npm run check:llm tests them all)."
+  ],
+  "providers": [
+    {
+      "name": "groq-gpt-oss-120b",
+      "baseURL": "https://api.groq.com/openai/v1",
+      "apiKeyEnv": "GROQ_API_KEY",
+      "model": "openai/gpt-oss-120b",
+      "contextWindow": 131072,
+      "maxOutputTokens": 2048,
+      "jsonMode": true,
+      "dailyTokenLimit": 200000
+    },
+    {
+      "name": "groq-qwen3.8-27b",
+      "baseURL": "https://api.groq.com/openai/v1",
+      "apiKeyEnv": "GROQ_API_KEY",
+      "model": "qwen/qwen3.8-27b",
+      "contextWindow": 32768,
+      "maxOutputTokens": 1536,
+      "jsonMode": true,
+      "dailyTokenLimit": 100000
+    },
+    {
+      "name": "cerebras-qwen3-32b",
+      "baseURL": "https://api.cerebras.ai/v1",
+      "apiKeyEnv": "CEREBRAS_API_KEY",
+      "model": "qwen-3-32b",
+      "contextWindow": 32768,
+      "maxOutputTokens": 2048,
+      "jsonMode": true
+    },
+    {
+      "name": "openrouter-deepseek-free",
+      "baseURL": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "model": "deepseek/deepseek-chat-v3-0324:free",
+      "contextWindow": 32768,
+      "maxOutputTokens": 1536,
+      "dailyRequestLimit": 45,
+      "headers": { "X-Title": "AI Interview Platform" }
+    },
+    {
+      "name": "openrouter-llama-free",
+      "baseURL": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "model": "meta-llama/llama-3.3-70b-instruct:free",
+      "contextWindow": 32768,
+      "maxOutputTokens": 1536
+    },
+    {
+      "name": "groq-gpt-oss-20b-backup",
+      "baseURL": "https://api.groq.com/openai/v1",
+      "apiKeyEnv": "GROQ_API_KEY",
+      "model": "openai/gpt-oss-20b",
+      "contextWindow": 32768,
+      "maxOutputTokens": 1024,
+      "jsonMode": true,
+      "tasks": ["interview", "question", "resume"]
+    },
+    {
+      "name": "ollama-local",
+      "enabled": false,
+      "baseURL": "http://localhost:11434/v1",
+      "model": "qwen2.5:7b-instruct",
+      "contextWindow": 16384,
+      "maxOutputTokens": 1024,
+      "jsonMode": true,
+      "timeoutMs": 180000
+    }
+  ]
+}

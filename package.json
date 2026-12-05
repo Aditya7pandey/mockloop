@@ -1,0 +1,24 @@
+{
+  "name": "mockloop",
+  "private": true,
+  "version": "1.0.0",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "start": "turbo run start --filter=@mockloop/server",
+    "check:llm": "turbo run check:llm --filter=@mockloop/server",
+    "db:up": "docker compose up -d db",
+    "db:down": "docker compose down",
+    "db:migrate": "turbo run db:migrate --filter=@mockloop/db",
+    "db:migrate:dev": "pnpm --filter @mockloop/db db:migrate:dev",
+    "db:generate": "turbo run db:generate --filter=@mockloop/db",
+    "db:studio": "pnpm --filter @mockloop/db db:studio"
+  },
+  "devDependencies": {
+    "turbo": "^2.5.0"
+  }
+}

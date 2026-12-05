@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.turbo/
+.env
+apps/server/llm.config.json
+apps/server/data/
+packages/db/src/generated/

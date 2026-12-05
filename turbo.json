@@ -1,0 +1,59 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "ui": "stream",
+  "globalPassThroughEnv": [
+    "NODE_ENV",
+    "PORT",
+    "DATABASE_URL",
+    "DATABASE_SSL",
+    "CLIENT_ORIGIN",
+    "LLM_CONFIG",
+    "*_API_KEY",
+    "OLLAMA_*"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        "dist/**"
+      ]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true,
+      "dependsOn": [
+        "^db:generate",
+        "^db:migrate"
+      ]
+    },
+    "start": {
+      "dependsOn": [
+        "@mockloop/client#build",
+        "^db:generate",
+        "^db:migrate"
+      ],
+      "cache": false,
+      "persistent": true
+    },
+    "db:migrate": {
+      "dependsOn": [
+        "db:generate"
+      ],
+      "cache": false
+    },
+    "check:llm": {
+      "cache": false
+    },
+    "db:generate": {
+      "inputs": [
+        "prisma/schema.prisma",
+        "prisma.config.js"
+      ],
+      "outputs": [
+        "src/generated/**"
+      ]
+    }
+  }
+}

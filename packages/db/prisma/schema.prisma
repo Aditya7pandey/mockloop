@@ -1,0 +1,129 @@
+// Mockloop database schema. Change it, then run `pnpm db:migrate:dev --name <change>` to create a migration.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  runtime             = "nodejs"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id             String          @id @db.Uuid
+  /// Always stored lowercased.
+  email          String          @unique
+  passwordHash   String          @map("password_hash")
+  name           String
+  headline       String          @default("")
+  targetRole     String?         @map("target_role")
+  level          String?
+  resume         Json?
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  sessions       AuthSession[]
+  interviews     Interview[]
+  workbooks      Workbook[]
+  savedQuestions SavedQuestion[]
+
+  @@map("users")
+}
+
+/// Login sessions. Only a SHA-256 of the cookie token is stored.
+model AuthSession {
+  tokenHash String   @id @map("token_hash")
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+  userAgent String?  @map("user_agent")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId], map: "auth_sessions_user_idx")
+  @@index([expiresAt], map: "auth_sessions_expires_idx")
+  @@map("auth_sessions")
+}
+
+/// One row per interview loop. The full state machine (rounds, transcript, report) lives in
+/// `data`; the other columns are copies used for listing and statistics.
+model Interview {
+  id             String          @id @db.Uuid
+  userId         String?         @map("user_id") @db.Uuid
+  roleId         String          @map("role_id")
+  roleTitle      String          @map("role_title")
+  level          String
+  status         String
+  overall        Float?
+  recommendation String?
+  data           Json
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user           User?           @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  savedQuestions SavedQuestion[]
+
+  @@index([userId, createdAt(sort: Desc)], map: "interviews_user_created_idx")
+  @@map("interviews")
+}
+
+/// A named collection of saved questions, for revision.
+model Workbook {
+  id          String          @id @default(uuid()) @db.Uuid
+  userId      String          @map("user_id") @db.Uuid
+  name        String
+  description String          @default("")
+  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entries     WorkbookEntry[]
+
+  @@unique([userId, name])
+  @@map("workbooks")
+}
+
+/// A question the user saved from an interview. One row per distinct question per user, so notes
+/// and revision progress are shared by every workbook it is in. `snapshot` holds the question,
+/// the user's answer, the feedback and the reference answer, so it outlives the interview.
+model SavedQuestion {
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String          @map("user_id") @db.Uuid
+  /// SHA-256 of the question's kind and content, to recognise the same question across interviews.
+  questionKey    String          @map("question_key")
+  /// The interview it was saved from; null once that interview is deleted.
+  sessionId      String?         @map("session_id") @db.Uuid
+  roundId        String          @map("round_id")
+  questionIndex  Int             @map("question_index")
+  kind           String
+  title          String?
+  text           String
+  roleTitle      String          @map("role_title")
+  level          String
+  snapshot       Json
+  notes          String          @default("")
+  /// new | learning | mastered
+  status         String          @default("new")
+  reviewCount    Int             @default(0) @map("review_count")
+  lastReviewedAt DateTime?       @map("last_reviewed_at") @db.Timestamptz(6)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session        Interview?      @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  entries        WorkbookEntry[]
+
+  @@unique([userId, questionKey])
+  @@index([sessionId])
+  @@map("saved_questions")
+}
+
+model WorkbookEntry {
+  workbookId String        @map("workbook_id") @db.Uuid
+  questionId String        @map("question_id") @db.Uuid
+  addedAt    DateTime      @default(now()) @map("added_at") @db.Timestamptz(6)
+  workbook   Workbook      @relation(fields: [workbookId], references: [id], onDelete: Cascade)
+  question   SavedQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@id([workbookId, questionId])
+  @@index([questionId])
+  @@map("workbook_entries")
+}
