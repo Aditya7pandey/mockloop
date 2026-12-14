@@ -7,6 +7,9 @@ import Auth from './pages/Auth.jsx';
 import Profile from './pages/Profile.jsx';
 import Workbooks from './pages/Workbooks.jsx';
 import Revise from './pages/Revise.jsx';
+import PeerLobby from './pages/PeerLobby.jsx';
+import PeerRoom from './pages/PeerRoom.jsx';
+import PeerReport from './pages/PeerReport.jsx';
 import { AuthProvider, useAuth } from './lib/auth.jsx';
 import { Orb } from './components/ui.jsx';
 import { speechInputSupported } from './lib/speech.js';
@@ -72,6 +75,9 @@ function Routes({ route, navigate }) {
   if (page === 'interview' && id) return <Interview key={id} id={id} navigate={navigate} settings={settings} setSettings={setSettings} />;
   if (page === 'report' && id) return <Report key={id} id={id} navigate={navigate} route={path} />;
   if (page === 'workbooks' && id && sub === 'revise') return <Revise key={id} id={id} navigate={navigate} route={path} />;
+  if (page === 'connect' && id && sub === 'report') return <PeerReport key={id} id={id} navigate={navigate} route={path} />;
+  if (page === 'connect' && id) return <PeerRoom key={id} id={id} navigate={navigate} />;
+  if (page === 'connect') return <PeerLobby navigate={navigate} route={path} />;
   if (page === 'workbooks') return <Workbooks key={id || 'list'} id={id} navigate={navigate} route={path} />;
   return <Redirect to="/" navigate={navigate} />;
 }
@@ -81,7 +87,7 @@ function Page() {
   const { user } = useAuth();
   const [route, navigate] = useHashRoute();
   const [, section = '', sectionId = ''] = route.split('?')[0].split('/');
-  const pageKey = ['interview', 'report', 'workbooks'].includes(section) ? `${section}/${sectionId}` : section;
+  const pageKey = ['interview', 'report', 'workbooks', 'connect'].includes(section) ? `${section}/${sectionId}` : section;
   const authKey = user === undefined ? 'loading' : user ? 'in' : 'out';
   return (
     <div className="route" key={`${pageKey}|${authKey}`}>

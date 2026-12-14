@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus, User, LogOut, ChevronDown, BookMarked } from 'lucide-react';
+import { Plus, User, LogOut, ChevronDown, BookMarked, Users } from 'lucide-react';
 import { useAuth } from '../lib/auth.jsx';
 import { Brand } from './ui.jsx';
 import ProviderStatus from './ProviderStatus.jsx';
@@ -32,6 +32,7 @@ export default function Nav({ navigate, route = '', actions, className = '' }) {
       {user && (
         <nav className="nav-links">
           <button className={route === '/' ? 'on' : ''} onClick={() => navigate('/')}>Practice</button>
+          <button className={route.startsWith('/connect') ? 'on' : ''} onClick={() => navigate('/connect')}>Connect</button>
           <button className={route.startsWith('/workbooks') ? 'on' : ''} onClick={() => navigate('/workbooks')}>Workbooks</button>
           <button className={route.startsWith('/profile') ? 'on' : ''} onClick={() => navigate('/profile')}>Profile</button>
         </nav>
@@ -53,6 +54,7 @@ export default function Nav({ navigate, route = '', actions, className = '' }) {
                   <div className="muted xs">{user.email}</div>
                 </div>
                 <button role="menuitem" onClick={() => { setOpen(false); navigate('/'); }}><Plus size={15} /> New interview</button>
+                <button role="menuitem" onClick={() => { setOpen(false); navigate('/connect'); }}><Users size={15} /> Peer interview</button>
                 <button role="menuitem" onClick={() => { setOpen(false); navigate('/workbooks'); }}><BookMarked size={15} /> Workbooks</button>
                 <button role="menuitem" onClick={() => { setOpen(false); navigate('/profile'); }}><User size={15} /> Your profile</button>
                 <div className="menu-sep" />

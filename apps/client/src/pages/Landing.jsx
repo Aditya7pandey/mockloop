@@ -1,9 +1,16 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Briefcase, RefreshCw, Mic, ShieldCheck, ListChecks } from 'lucide-react';
+import { ArrowRight, Briefcase, RefreshCw, Mic, ShieldCheck, ListChecks, Users, FileText, Shuffle, Video } from 'lucide-react';
 import { api } from '../lib/api.js';
 import Nav from '../components/Nav.jsx';
 import StoryLanding from '../components/story/StoryLanding.jsx';
 import { ROLE_ICONS } from '../components/ui.jsx';
+
+const PEER_STEPS = [
+  { icon: Users, title: 'Matched by role', body: 'You’re paired with another candidate preparing for the same role, at your level or close to it.' },
+  { icon: FileText, title: '10 questions each', body: 'Each of you gets 10 questions written from your own resume: deep-dives, concepts, behavioral, plus a coding, design and debugging problem.' },
+  { icon: Shuffle, title: 'Take turns', body: 'One of you interviews for 30 minutes over a live video call, then you swap seats.' },
+  { icon: ListChecks, title: 'Marked 0–10', body: 'Your partner marks every answer and leaves notes. You get the full breakdown when the session ends.' },
+];
 
 const FACTS = [
   { icon: RefreshCw, title: 'Never loses an answer', body: 'If the interviewer is ever busy, your answer is kept and the interview carries on where you left off.' },
@@ -34,6 +41,30 @@ export default function Landing({ navigate, route }) {
         ))}
       </section>
 
+      <section className="landing-peer">
+        <div className="peer-pitch">
+          <span className="eyebrow">New · Peer interviews</span>
+          <h2 className="serif">Practice with a real person, too.</h2>
+          <p className="muted">
+            Get matched with another candidate going for the same role and interview each other face to face.
+            Sitting in the interviewer’s chair shows you what a strong answer sounds like from the other side.
+          </p>
+          <div className="peer-pitch-cta">
+            <button className="btn accent big" onClick={() => navigate('/signup?next=%2Fconnect')}>
+              <Video size={17} /> Find a practice partner
+            </button>
+            <span className="muted xs">Free · peer-to-peer video · 2 × 30 minutes</span>
+          </div>
+        </div>
+        <div className="card peer-pitch-steps">
+          <ol className="peer-steps">
+            {PEER_STEPS.map((s) => (
+              <li key={s.title}><s.icon size={15} /><div><b>{s.title}</b><span className="muted">{s.body}</span></div></li>
+            ))}
+          </ol>
+        </div>
+      </section>
+
       {roles.length > 0 && (
         <section className="landing-roles">
           <div className="section-head center">
@@ -59,7 +90,7 @@ export default function Landing({ navigate, route }) {
       <section className="card cta-band">
         <div>
           <h2 className="serif">Your next interview is a rehearsal away.</h2>
-          <p className="muted">Create a free account to save your resume, track your scores over time, and see where to focus.</p>
+          <p className="muted">Create a free account to save your resume, track your scores over time, see where to focus, and swap interviews with other candidates.</p>
         </div>
         <button className="btn accent big" onClick={() => navigate('/signup')}>Start practicing free <ArrowRight size={17} /></button>
       </section>

@@ -28,6 +28,11 @@ model User {
   interviews     Interview[]
   workbooks      Workbook[]
   savedQuestions SavedQuestion[]
+  peerSessionsA  PeerSession[]   @relation("PeerUserA")
+  peerSessionsB  PeerSession[]   @relation("PeerUserB")
+  peerQuestions  PeerQuestion[]
+  peerReports    PeerReport[]    @relation("PeerReporter")
+  peerReported   PeerReport[]    @relation("PeerReported")
 
   @@map("users")
 }
@@ -126,4 +131,76 @@ model WorkbookEntry {
   @@id([workbookId, questionId])
   @@index([questionId])
   @@map("workbook_entries")
+}
+
+/// A peer mock interview: two users of the same role interview each other, one half each.
+/// status: preparing (questions being written) | ready (waiting for both to press ready) |
+/// half1 | half2 | completed | abandoned. firstInterviewerId interviews in half1, the other user in half2.
+model PeerSession {
+  id                 String         @id @default(uuid()) @db.Uuid
+  roleId             String         @map("role_id")
+  roleTitle          String         @map("role_title")
+  userAId            String         @map("user_a_id") @db.Uuid
+  userBId            String         @map("user_b_id") @db.Uuid
+  levelA             String         @map("level_a")
+  levelB             String         @map("level_b")
+  firstInterviewerId String         @map("first_interviewer_id") @db.Uuid
+  status             String         @default("preparing")
+  readyA             Boolean        @default(false) @map("ready_a")
+  readyB             Boolean        @default(false) @map("ready_b")
+  halfMinutes        Int            @default(30) @map("half_minutes")
+  phaseEndsAt        DateTime?      @map("phase_ends_at") @db.Timestamptz(6)
+  startedAt          DateTime?      @map("started_at") @db.Timestamptz(6)
+  endedAt            DateTime?      @map("ended_at") @db.Timestamptz(6)
+  createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  userA              User           @relation("PeerUserA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB              User           @relation("PeerUserB", fields: [userBId], references: [id], onDelete: Cascade)
+  questions          PeerQuestion[]
+  reports            PeerReport[]
+
+  @@index([userAId, createdAt(sort: Desc)])
+  @@index([userBId, createdAt(sort: Desc)])
+  @@index([status])
+  @@map("peer_sessions")
+}
+
+/// A question the platform prepared for one candidate of a peer session; the partner asks it
+/// and marks the answer. askedAt is set when the interviewer reveals it to the candidate.
+model PeerQuestion {
+  id          String      @id @default(uuid()) @db.Uuid
+  sessionId   String      @map("session_id") @db.Uuid
+  candidateId String      @map("candidate_id") @db.Uuid
+  position    Int
+  /// resume | concepts | behavioral | coding | design | debugging | scenario
+  kind        String
+  text        String
+  keyPoints   String      @default("") @map("key_points")
+  askedAt     DateTime?   @map("asked_at") @db.Timestamptz(6)
+  /// 0-10, set by the interviewer.
+  score       Int?
+  note        String      @default("")
+  markedAt    DateTime?   @map("marked_at") @db.Timestamptz(6)
+  session     PeerSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  candidate   User        @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, candidateId, position])
+  @@map("peer_questions")
+}
+
+/// A user reporting their partner. Reported pairs are never matched again.
+model PeerReport {
+  id         String      @id @default(uuid()) @db.Uuid
+  sessionId  String      @map("session_id") @db.Uuid
+  reporterId String      @map("reporter_id") @db.Uuid
+  reportedId String      @map("reported_id") @db.Uuid
+  reason     String
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  session    PeerSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  reporter   User        @relation("PeerReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reported   User        @relation("PeerReported", fields: [reportedId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, reporterId])
+  @@index([reportedId])
+  @@map("peer_reports")
 }

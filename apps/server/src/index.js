@@ -14,6 +14,8 @@ import { prisma, describeDatabase } from '@mockloop/db';
 import { authRouter, accountRouter, loadUser, requireAuth, purgeExpiredSessions } from './auth.js';
 import { profileStats } from './profile.js';
 import { workbookRouter, questionRouter, sessionSavedRouter, freezeSavedQuestions } from './workbooks.js';
+import { peerRouter } from './peer/router.js';
+import { restorePeerSessions } from './peer/service.js';
 
 const app = express();
 app.set('trust proxy', 'loopback');
@@ -96,6 +98,7 @@ app.post('/api/resume', upload.single('resume'), async (req, res) => {
 app.use('/api/workbooks', workbookRouter);
 app.use('/api/questions', questionRouter);
 app.use('/api/sessions/:id/saved', sessionSavedRouter);
+app.use('/api/peer', peerRouter);
 
 app.get('/api/sessions', async (req, res) => res.json({ sessions: await listSessions(req.user.id) }));
 
@@ -188,6 +191,8 @@ try {
   console.error('[db] start it with `pnpm db:up`, or set DATABASE_URL in packages/db/.env.');
   process.exit(1);
 }
+
+await restorePeerSessions();
 
 // Housekeeping: drop expired login sessions hourly.
 setInterval(() => purgeExpiredSessions().catch((e) => console.warn('[db] purge failed:', e.message)), 3600e3).unref();

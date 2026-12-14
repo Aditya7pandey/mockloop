@@ -61,4 +61,15 @@ export const api = {
   reviewQuestion: (id, result) => request(`/questions/${id}/review`, { method: 'POST', body: { result } }),
   sessionSaved: (id) => request(`/sessions/${id}/saved`),
   setSaved: (id, payload) => request(`/sessions/${id}/saved`, { method: 'PUT', body: payload }),
+  // peer interviews (the queue and room are event streams: see lib/peer.js)
+  peerSessions: () => request('/peer/sessions'),
+  peerSession: (id) => request(`/peer/sessions/${id}`),
+  peerIce: () => request('/peer/ice'),
+  peerSignal: (id, payload) => request(`/peer/sessions/${id}/signal`, { method: 'POST', body: payload }),
+  peerReady: (id) => request(`/peer/sessions/${id}/ready`, { method: 'POST' }),
+  peerFinishHalf: (id) => request(`/peer/sessions/${id}/finish-half`, { method: 'POST' }),
+  peerLeave: (id) => request(`/peer/sessions/${id}/leave`, { method: 'POST' }),
+  peerReport: (id, reason) => request(`/peer/sessions/${id}/report`, { method: 'POST', body: { reason } }),
+  peerAsk: (id, qid) => request(`/peer/sessions/${id}/questions/${qid}/ask`, { method: 'POST' }),
+  peerMark: (id, qid, patch) => request(`/peer/sessions/${id}/questions/${qid}/mark`, { method: 'PUT', body: patch }),
 };
