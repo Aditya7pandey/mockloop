@@ -1,15 +1,21 @@
-// Email + password authentication with server-side sessions.
-// - Passwords: scrypt with a per-user random salt, compared in constant time.
-// - Sessions: random 256-bit token in an httpOnly, SameSite=Lax cookie; only its SHA-256
-//   hash is stored, so a leaked database cannot be used to log in.
+// Email + password authentication with short-lived access JWTs and rotating refresh cookies.
+// Both tokens are HttpOnly cookies; refresh tokens are opaque and only their hashes are stored.
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import express from 'express';
 import { prisma, toJson, isUniqueViolation, claimOrphanInterviews } from '@mockloop/db';
 
 const scrypt = promisify(crypto.scrypt);
-const COOKIE = 'ml_session';
-const SESSION_DAYS = 30;
+const ACCESS_COOKIE = 'ml_access';
+const REFRESH_COOKIE = 'ml_refresh';
+const ACCESS_SECONDS = 15 * 60;
+const REFRESH_DAYS = 30;
+const ACCESS_ISSUER = 'mockloop';
+const ACCESS_AUDIENCE = 'mockloop-api';
+const ACCESS_SECRET = process.env.AUTH_ACCESS_TOKEN_SECRET || (process.env.NODE_ENV === 'production' ? '' : 'local-development-only-change-before-deploy-32chars');
+if (process.env.NODE_ENV === 'production' && Buffer.byteLength(ACCESS_SECRET) < 32) {
+  throw new Error('AUTH_ACCESS_TOKEN_SECRET must be set to at least 32 bytes in production.');
+}
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 // Password hashing ------------------------------------------------------------------------
@@ -33,55 +39,111 @@ export async function verifyPassword(password, stored) {
 // not reveal which emails are registered.
 const DUMMY_HASH = await hashPassword(crypto.randomBytes(16).toString('hex'));
 
-// Sessions --------------------------------------------------------------------------------
+// Cookie and token helpers ----------------------------------------------------------------
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
 function parseCookies(header = '') {
   const out = {};
   for (const part of header.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) {
+      try {
+        out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+      } catch {
+        // Ignore malformed cookie values instead of failing the entire request.
+      }
+    }
   }
   return out;
 }
 
-function setSessionCookie(res, token, maxAgeSeconds) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secure}`);
+function cookieOptions(maxAgeSeconds, path = '/') {
+  const sameSite = ['strict', 'lax', 'none'].includes(String(process.env.AUTH_COOKIE_SAME_SITE || '').toLowerCase())
+    ? String(process.env.AUTH_COOKIE_SAME_SITE).toLowerCase()
+    : 'lax';
+  const secure = process.env.NODE_ENV === 'production' || sameSite === 'none';
+  return `HttpOnly; SameSite=${sameSite[0].toUpperCase()}${sameSite.slice(1)}; Path=${path}; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
 }
 
-async function startSession(req, res, userId) {
+function setAuthCookies(res, accessToken, refreshToken) {
+  res.append('Set-Cookie', `${ACCESS_COOKIE}=${accessToken}; ${cookieOptions(ACCESS_SECONDS)}`);
+  res.append('Set-Cookie', `${REFRESH_COOKIE}=${refreshToken}; ${cookieOptions(REFRESH_DAYS * 86400)}`);
+}
+
+function clearAuthCookies(res) {
+  res.append('Set-Cookie', `${ACCESS_COOKIE}=; ${cookieOptions(0)}`);
+  res.append('Set-Cookie', `${REFRESH_COOKIE}=; ${cookieOptions(0)}`);
+}
+
+function signAccessToken(userId, familyId) {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const header = encode({ alg: 'HS256', typ: 'JWT' });
+  const payload = encode({ sub: userId, sid: familyId, iss: ACCESS_ISSUER, aud: ACCESS_AUDIENCE, iat: now, exp: now + ACCESS_SECONDS });
+  const input = `${header}.${payload}`;
+  const signature = crypto.createHmac('sha256', ACCESS_SECRET).update(input).digest('base64url');
+  return `${input}.${signature}`;
+}
+
+function verifyAccessToken(token) {
+  try {
+    const [header, payload, signature, extra] = String(token).split('.');
+    if (!header || !payload || !signature || extra) return null;
+    const headerClaims = JSON.parse(Buffer.from(header, 'base64url').toString('utf8'));
+    if (headerClaims.alg !== 'HS256' || headerClaims.typ !== 'JWT') return null;
+    const input = `${header}.${payload}`;
+    const expected = crypto.createHmac('sha256', ACCESS_SECRET).update(input).digest();
+    const supplied = Buffer.from(signature, 'base64url');
+    if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) return null;
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    const now = Math.floor(Date.now() / 1000);
+    if (claims.iss !== ACCESS_ISSUER || claims.aud !== ACCESS_AUDIENCE || typeof claims.sub !== 'string' || typeof claims.sid !== 'string' || !Number.isInteger(claims.exp) || claims.exp <= now) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}
+
+async function createRefreshToken(tx, req, userId, familyId) {
   const token = crypto.randomBytes(32).toString('base64url');
-  await prisma.authSession.create({
+  const tokenHash = sha256(token);
+  await tx.refreshToken.create({
     data: {
-      tokenHash: sha256(token),
+      tokenHash,
+      familyId,
       userId,
-      expiresAt: new Date(Date.now() + SESSION_DAYS * 86400e3),
+      expiresAt: new Date(Date.now() + REFRESH_DAYS * 86400e3),
       userAgent: String(req.headers['user-agent'] || '').slice(0, 200),
     },
   });
-  setSessionCookie(res, token, SESSION_DAYS * 86400);
+  return { token, tokenHash };
 }
 
-/** Attaches req.user when a valid session cookie is present. */
+async function startSession(req, res, userId) {
+  const familyId = crypto.randomUUID();
+  const { token } = await createRefreshToken(prisma, req, userId, familyId);
+  setAuthCookies(res, signAccessToken(userId, familyId), token);
+}
+
+/** Attaches req.user when a valid access token and active refresh-token family are present. */
 export async function loadUser(req, _res, next) {
-  const token = parseCookies(req.headers.cookie)[COOKIE];
-  if (token) {
-    const hash = sha256(token);
-    const session = await prisma.authSession.findFirst({
-      where: { tokenHash: hash, expiresAt: { gt: new Date() } },
+  const token = parseCookies(req.headers.cookie)[ACCESS_COOKIE];
+  const claims = token && verifyAccessToken(token);
+  if (claims) {
+    const activeFamily = await prisma.refreshToken.findFirst({
+      where: { familyId: claims.sid, userId: claims.sub, revokedAt: null, expiresAt: { gt: new Date() } },
       select: { user: true },
     });
-    if (session) {
-      req.user = session.user;
-      req.sessionTokenHash = hash;
+    if (activeFamily) {
+      req.user = activeFamily.user;
+      req.authFamilyId = claims.sid;
     }
   }
   next();
 }
 
-/** Deletes expired login sessions. */
-export const purgeExpiredSessions = () => prisma.authSession.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+/** Deletes expired refresh tokens. */
+export const purgeExpiredRefreshTokens = () => prisma.refreshToken.deleteMany({ where: { expiresAt: { lt: new Date() } } });
 
 
 export function requireAuth(req, res, next) {
@@ -165,9 +227,62 @@ authRouter.post('/login', async (req, res) => {
   res.json({ user: publicUser(user) });
 });
 
+authRouter.post('/refresh', async (req, res) => {
+  const token = parseCookies(req.headers.cookie)[REFRESH_COOKIE];
+  if (!token) {
+    clearAuthCookies(res);
+    return res.status(401).json({ error: 'Please log in to continue.', code: 'UNAUTHENTICATED' });
+  }
+
+  const tokenHash = sha256(token);
+  const current = await prisma.refreshToken.findUnique({ where: { tokenHash } });
+  if (!current || current.expiresAt <= new Date() || current.revokedAt) {
+    if (current?.revokedAt) {
+      // Reuse of a rotated token means the whole token family may be compromised.
+      await prisma.refreshToken.updateMany({ where: { familyId: current.familyId, revokedAt: null }, data: { revokedAt: new Date() } });
+    }
+    clearAuthCookies(res);
+    return res.status(401).json({ error: 'Your session has expired. Please log in again.', code: 'UNAUTHENTICATED' });
+  }
+
+  const nextToken = crypto.randomBytes(32).toString('base64url');
+  const nextHash = sha256(nextToken);
+  const now = new Date();
+  const rotated = await prisma.$transaction(async (tx) => {
+    const result = await tx.refreshToken.updateMany({
+      where: { tokenHash, revokedAt: null, expiresAt: { gt: now } },
+      data: { revokedAt: now, replacedByHash: nextHash },
+    });
+    if (result.count !== 1) {
+      await tx.refreshToken.updateMany({ where: { familyId: current.familyId, revokedAt: null }, data: { revokedAt: now } });
+      return false;
+    }
+    await tx.refreshToken.create({
+      data: {
+        tokenHash: nextHash,
+        familyId: current.familyId,
+        userId: current.userId,
+        expiresAt: new Date(now.getTime() + REFRESH_DAYS * 86400e3),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 200),
+      },
+    });
+    return true;
+  });
+
+  if (!rotated) {
+    clearAuthCookies(res);
+    return res.status(401).json({ error: 'Your session was used elsewhere. Please log in again.', code: 'UNAUTHENTICATED' });
+  }
+  setAuthCookies(res, signAccessToken(current.userId, current.familyId), nextToken);
+  res.json({ ok: true });
+});
+
 authRouter.post('/logout', async (req, res) => {
-  if (req.sessionTokenHash) await prisma.authSession.deleteMany({ where: { tokenHash: req.sessionTokenHash } });
-  setSessionCookie(res, '', 0);
+  const refresh = parseCookies(req.headers.cookie)[REFRESH_COOKIE];
+  const refreshRecord = refresh ? await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(refresh) }, select: { familyId: true } }) : null;
+  const familyId = req.authFamilyId || refreshRecord?.familyId;
+  if (familyId) await prisma.refreshToken.updateMany({ where: { familyId, revokedAt: null }, data: { revokedAt: new Date() } });
+  clearAuthCookies(res);
   res.json({ ok: true });
 });
 
@@ -205,8 +320,8 @@ accountRouter.post('/password', async (req, res) => {
   const passwordHash = await hashPassword(newPassword);
   await prisma.$transaction([
     prisma.user.update({ where: { id: req.user.id }, data: { passwordHash } }),
-    // Sign out every other device.
-    prisma.authSession.deleteMany({ where: { userId: req.user.id, tokenHash: { not: req.sessionTokenHash } } }),
+    // Sign out every other device while preserving this token family.
+    prisma.refreshToken.updateMany({ where: { userId: req.user.id, familyId: { not: req.authFamilyId }, revokedAt: null }, data: { revokedAt: new Date() } }),
   ]);
   res.json({ ok: true });
 });
@@ -215,7 +330,7 @@ accountRouter.delete('/', async (req, res) => {
   if (!(await verifyPassword(String(req.body?.password || ''), req.user.passwordHash))) {
     return res.status(400).json({ error: 'Password is incorrect.', field: 'password' });
   }
-  await prisma.user.delete({ where: { id: req.user.id } }); // cascades to sessions + interviews
-  setSessionCookie(res, '', 0);
+  await prisma.user.delete({ where: { id: req.user.id } }); // cascades to refresh tokens + interviews
+  clearAuthCookies(res);
   res.json({ ok: true });
 });

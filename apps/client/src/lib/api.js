@@ -1,13 +1,28 @@
-async function request(path, { method = 'GET', body, form } = {}) {
+let refreshInFlight;
+
+async function refreshAccessToken() {
+  if (!refreshInFlight) {
+    refreshInFlight = fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' })
+      .then((res) => res.ok)
+      .catch(() => false)
+      .finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function request(path, { method = 'GET', body, form } = {}, retried = false) {
   const res = await fetch(`/api${path}`, {
     method,
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: form ? undefined : body ? { 'Content-Type': 'application/json' } : undefined,
     body: form || (body ? JSON.stringify(body) : undefined),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && data.code === 'UNAUTHENTICATED') window.dispatchEvent(new Event('auth:expired'));
+    if (res.status === 401 && data.code === 'UNAUTHENTICATED') {
+      if (!retried && path !== '/auth/refresh' && await refreshAccessToken()) return request(path, { method, body, form }, true);
+      window.dispatchEvent(new Event('auth:expired'));
+    }
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
     err.code = data.code;

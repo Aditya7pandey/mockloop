@@ -86,13 +86,13 @@ How it is stored and secured:
 |---|---|
 | Database | PostgreSQL through Prisma (`@mockloop/db` in `packages/db`, using the `pg` driver adapter), configured by `DATABASE_URL` in `packages/db/.env` or the environment. For hosted Postgres (Neon, Supabase, RDS) add `?sslmode=require`. Interviews are stored as `jsonb` plus indexed columns, and every request reads fresh rows, so several API instances can share one database. |
 | Passwords | scrypt with a per-user salt. Plain passwords are never stored. |
-| Sessions | random token in an httpOnly, SameSite=Lax cookie, valid 30 days. Only a SHA-256 hash of it is stored. |
+| Tokens | 15-minute signed access token and 30-day rotating opaque refresh token, both in httpOnly cookies. Only refresh-token hashes are stored. |
 | Isolation | each interview belongs to one user. Another user's interview returns 404. |
 | Abuse limits | 8 failed logins per email+IP per 15 minutes. Cross-site POSTs are rejected. |
-| Password change | signs out every other device. |
-| Account deletion | deletes the user's interviews and sessions too. |
+| Password change | signs out every other device while preserving the current device. |
+| Account deletion | deletes the user's interviews and refresh-token records too. |
 
-For production, run with `NODE_ENV=production` (the cookie gets `Secure`, so serve over HTTPS). If the client is hosted on a different origin, set `CLIENT_ORIGIN`.
+For production, set `NODE_ENV=production` and a random `AUTH_ACCESS_TOKEN_SECRET` of at least 32 bytes (cookies get `Secure`, so serve over HTTPS). If the client is hosted on a different origin, set `CLIENT_ORIGIN`; use `AUTH_COOKIE_SAME_SITE=none` only for cross-site HTTPS deployments. Existing sessions are invalidated by the migration and users must sign in again.
 
 Interviews with no owner (left over from before accounts existed) go to the first account that signs up.
 
@@ -143,14 +143,14 @@ Model IDs change often. Check them against each provider's model list. `pnpm che
 ```
 turbo.json, pnpm-workspace.yaml, docker-compose.yml
 packages/db/                         @mockloop/db (shared Prisma client)
-  prisma/schema.prisma models: User, AuthSession, Interview, Workbook, SavedQuestion, WorkbookEntry
+  prisma/schema.prisma models: User, RefreshToken, Interview, Workbook, SavedQuestion, WorkbookEntry
   prisma/migrations/   Prisma migrations
   prisma.config.js     Prisma CLI config (DATABASE_URL)
   src/index.js         prisma client + helpers (toJson, isUniqueViolation, ...)
   src/generated/       generated client (gitignored; `pnpm db:generate`)
 apps/server/src/                     @mockloop/server (Express 5 API)
   index.js             routes, startup (check DB → listen)
-  auth.js              signup/login/logout, sessions, account settings
+  auth.js              signup/login/logout, access/refresh tokens, account settings
   profile.js           profile statistics
   workbooks.js         workbooks, saved questions, revision API
   store.js             interview persistence

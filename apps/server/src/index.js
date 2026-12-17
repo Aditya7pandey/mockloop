@@ -11,7 +11,7 @@ import { publicRoles } from './roles/index.js';
 import { createSession, handleAnswer, skipQuestion, skipRound, endInterview, pauseInterview, resumeInterview, buildReport, publicSession } from './interview/engine.js';
 import { getSession, listSessions, deleteSession } from './store.js';
 import { prisma, describeDatabase } from '@mockloop/db';
-import { authRouter, accountRouter, loadUser, requireAuth, purgeExpiredSessions } from './auth.js';
+import { authRouter, accountRouter, loadUser, requireAuth, purgeExpiredRefreshTokens } from './auth.js';
 import { profileStats } from './profile.js';
 import { workbookRouter, questionRouter, sessionSavedRouter, freezeSavedQuestions } from './workbooks.js';
 
@@ -27,14 +27,15 @@ app.use(loadUser);
 // Reject cross-site state-changing requests (defence in depth on top of SameSite cookies).
 app.use('/api', (req, res, next) => {
   if (req.method === 'GET' || req.method === 'HEAD') return next();
-  const origin = req.headers.origin;
+  const origin = req.headers.origin || (req.headers.referer ? (() => { try { return new URL(req.headers.referer).origin; } catch { return ''; } })() : '');
   let sameHost = false;
   try {
     sameHost = new URL(origin).host === req.headers.host;
   } catch {
     /* "null" or malformed origin */
   }
-  if (origin && process.env.CLIENT_ORIGIN !== origin && !sameHost) {
+  const hasAuthCookie = /(?:^|;\s*)(?:ml_access|ml_refresh)=/.test(req.headers.cookie || '');
+  if ((origin && process.env.CLIENT_ORIGIN !== origin && !sameHost) || (!origin && hasAuthCookie)) {
     return res.status(403).json({ error: 'Cross-site request blocked' });
   }
   next();
@@ -189,8 +190,8 @@ try {
   process.exit(1);
 }
 
-// Housekeeping: drop expired login sessions hourly.
-setInterval(() => purgeExpiredSessions().catch((e) => console.warn('[db] purge failed:', e.message)), 3600e3).unref();
+// Housekeeping: drop expired refresh tokens hourly.
+setInterval(() => purgeExpiredRefreshTokens().catch((e) => console.warn('[db] token purge failed:', e.message)), 3600e3).unref();
 
 const port = Number(process.env.PORT) || 4000;
 const server = app.listen(port, () => console.log(`[server] interview platform API on http://localhost:${port} · db ${describeDatabase()}`));

@@ -96,11 +96,12 @@ All interviews are stored as **one row per interview**, with the full state mach
 
 **User** — `users`
 - `id` (UUID), `email` (unique, lowercased), `passwordHash` (scrypt), `name`, `headline`, `targetRole`, `level`, `resume` (Json), timestamps.
-- Relations: `AuthSession[]`, `Interview[]`, `Workbook[]`, `SavedQuestion[]`.
+- Relations: `RefreshToken[]`, `Interview[]`, `Workbook[]`, `SavedQuestion[]`.
 
-**AuthSession** — `auth_sessions` (login sessions)
-- `tokenHash` (UUID, PK — SHA-256 of the cookie token), `userId`, `expiresAt` (30 days), `userAgent`.
-- Only the hash is stored, so a leaked DB cannot be used to log in.
+**RefreshToken** — `refresh_tokens` (rotating login credentials)
+- `tokenHash` (PK — SHA-256 of the opaque refresh cookie), `familyId`, `userId`, `expiresAt`, `revokedAt`, `replacedByHash`, `userAgent`.
+- Refresh tokens rotate on use; only token hashes are persisted. Reuse of a revoked token revokes its active family.
+- Access JWTs are short-lived (15 minutes), signed with `AUTH_ACCESS_TOKEN_SECRET`, and held in a separate HttpOnly cookie.
 
 **Interview** — `interviews` (one row per interview loop)
 - `id` (UUID), `userId` (nullable — orphan interviews from pre-account era), `roleId`, `roleTitle`, `level`, `status`, `overall` (Float?), `recommendation`, `data` (Json — full state machine), timestamps.
@@ -122,7 +123,7 @@ All interviews are stored as **one row per interview**, with the full state mach
 
 ### Relationship summary
 ```
-User 1──N AuthSession
+User 1──N RefreshToken
 User 1──N Interview
 User 1──N Workbook
 User 1──N SavedQuestion
@@ -142,12 +143,12 @@ Startup sequence:
 2. Express app with `trust proxy: loopback`, `x-powered-by` disabled, JSON body limit 1MB.
 3. CORS only opened when `CLIENT_ORIGIN` is set (UI is same-origin in dev via Vite proxy, and same-origin in prod via `express.static`).
 4. **Same-origin CSRF defense:** non-GET/HEAD requests to `/api` are rejected unless `Origin` matches `Host` or `CLIENT_ORIGIN`.
-5. `loadUser` middleware — parses the `ml_session` cookie, SHA-256 hashes the token, looks up a non-expired `AuthSession`, attaches `req.user`.
+5. `loadUser` middleware — verifies the signed `ml_access` cookie and confirms its refresh-token family remains active, then attaches `req.user`.
 6. `loadProviders()` is called; the server exits if Postgres is unreachable (`prisma.$queryRaw SELECT 1`).
 7. Routes are registered (see below).
 8. Production: serves the built React app from `client/dist` with SPA fallback (`express.static` + `index.html` for non-API paths).
 9. Error handler: maps `LLM_UNAVAILABLE`/`BAD_JSON` to 503 with a retry-friendly message; multer errors to 400; logs ≥500.
-10. `setInterval(purgeExpiredSessions, 1 hour).unref()` — housekeeping for expired login sessions.
+10. `setInterval(purgeExpiredRefreshTokens, 1 hour).unref()` — housekeeping for expired refresh tokens.
 11. `app.listen(PORT || 4000)` with graceful shutdown on SIGINT/SIGTERM (`prisma.$disconnect()`).
 
 ### 4.2 Route map
@@ -331,13 +332,15 @@ Open-source models often wrap JSON in prose/code fences, leave trailing commas, 
 
 - **Passwords:** scrypt (N=16384, r=8, p=1, keylen=64) with a per-user 16-byte random salt; format `scrypt$N$r$p$salt$key`. Constant-time comparison via `crypto.timingSafeEqual`. Plain passwords never stored.
 - **Dummy hash:** when the email doesn't exist, `verifyPassword` runs against a fixed dummy hash so timing doesn't reveal registered emails.
-- **Sessions:** random 256-bit token (`crypto.randomBytes(32)` base64url) in `ml_session` cookie — `HttpOnly`, `SameSite=Lax`, `Path=/`, 30-day `Max-Age` (+`Secure` in production). Only `SHA-256(token)` is stored as `tokenHash` (PK).
-- **`loadUser` middleware:** attaches `req.user` from a valid, unexpired session; runs on every request.
+- **Access token:** HS256-signed JWT in the `ml_access` HttpOnly cookie, valid for 15 minutes; signature secret is `AUTH_ACCESS_TOKEN_SECRET`.
+- **Refresh token:** random 256-bit opaque token in the `ml_refresh` HttpOnly cookie, valid for 30 days and rotated on use. Only its SHA-256 hash is stored; reuse of a revoked token revokes its active family.
+- **`loadUser` middleware:** validates the access JWT and confirms its token family is active before attaching `req.user`; runs on every request.
+- **Client refresh:** the API wrapper uses the HttpOnly refresh cookie and retries one failed request once; credentials never enter JavaScript storage.
 - **`requireAuth`:** 401 `UNAUTHENTICATED` if no user.
 - **Brute-force:** max 8 failed logins per `email|IP` per 15 minutes (in-memory Map); 429 beyond that.
 - **Password validation:** ≥8 chars, ≤200, must contain letters and a digit.
-- **Password change:** updates hash in a transaction and deletes all *other* sessions (signs out every other device).
-- **Account deletion:** cascades to sessions and interviews (Prisma `onDelete: Cascade`); interview's saved questions have `sessionId` set to NULL.
+- **Password change:** updates hash in a transaction and revokes all *other* refresh-token families (signs out every other device).
+- **Account deletion:** cascades to refresh-token records and interviews (Prisma `onDelete: Cascade`); interview's saved questions have `sessionId` set to NULL.
 - **`claimOrphanInterviews`:** pre-account interviews (userId NULL) are adopted by the first account that signs up (only when exactly one user exists).
 - **Public user shape:** strips `passwordHash`; redacts resume provider details (`parsedWith` → `'ai'`).
 - **Cross-site POST blocking** (in `index.js`): rejects state-changing `/api` requests whose `Origin` doesn't match `Host` or `CLIENT_ORIGIN`.
@@ -427,9 +430,10 @@ Thin `fetch` wrapper (`credentials: 'same-origin'`, JSON body, error parsing). E
 ## 10. Key User Flows (step by step)
 
 ### Flow A: Sign up / sign in
-1. Client calls `api.signup`/`api.login` → server validates, hashes password (scrypt), creates `AuthSession`, sets `ml_session` cookie.
-2. On signup, `claimOrphanInterviews` adopts any ownerless interviews.
-3. `AuthProvider` polls `api.me()` to restore the user on refresh.
+1. Client calls `api.signup`/`api.login` → server validates, hashes password (scrypt), creates a refresh-token family, and sets HttpOnly `ml_access`/`ml_refresh` cookies.
+2. The client retries an unauthenticated request once after `POST /api/auth/refresh`; the server rotates the refresh token and issues a new 15-minute access token.
+3. On signup, `claimOrphanInterviews` adopts any ownerless interviews.
+4. `AuthProvider` polls `api.me()` to restore the user on refresh.
 
 ### Flow B: Resume → profile
 1. Candidate uploads PDF/DOCX/TXT (≤8 MB) or pastes text → `POST /api/resume`.
@@ -486,7 +490,7 @@ If you are a developer reviewing this codebase, read files in the following phas
 7. `apps/server/llm.config.example.json` — provider config schema + example provider list.
 
 ### Phase 2 — Data layer
-8. `packages/db/prisma/schema.prisma` — the source of truth: User, AuthSession, Interview, Workbook, SavedQuestion, WorkbookEntry. Note the JSONB `data` column pattern.
+8. `packages/db/prisma/schema.prisma` — the source of truth: User, RefreshToken, Interview, Workbook, SavedQuestion, WorkbookEntry. Note the JSONB `data` column pattern.
 9. `packages/db/prisma/migrations/` — `0_init`, `1_adopt_prisma`, `20261204104651_workbooks` (how schema changes are applied).
 10. `packages/db/src/index.js` — `prisma` client (PrismaPg adapter), `toJson` (NUL stripping), `isUniqueViolation`, `claimOrphanInterviews`, `describeDatabase`.
 11. `packages/db/package.json` + `prisma.config.js`.
@@ -496,7 +500,7 @@ If you are a developer reviewing this codebase, read files in the following phas
 13. `apps/server/package.json` — server dependencies (express 5, cors, multer, mammoth, unpdf, `@mockloop/db`).
 
 ### Phase 4 — Auth & security
-14. `apps/server/src/auth.js` — scrypt hashing/verify, dummy-hash timing defense, session cookie (SHA-256 hash stored), `loadUser`, `requireAuth`, brute-force map, `publicUser`, route routers (`authRouter`, `accountRouter`).
+14. `apps/server/src/auth.js` — scrypt hashing/verify, dummy-hash timing defense, signed access JWTs, rotating hashed refresh cookies, `loadUser`, `requireAuth`, brute-force map, `publicUser`, route routers (`authRouter`, `accountRouter`).
 
 ### Phase 5 — Interview core (the heart of the app)
 15. `apps/server/src/interview/engine.js` — `createSession`, `startRound`, `buildQuestion` (per-type question construction), `askNextQuestion`, `handleAnswer` (the main turn loop), `skipQuestion`/`skipRound`, `pause`/`resume`/`endInterview`, `buildReport`, `publicSession`. **Read this twice.**
@@ -568,7 +572,8 @@ If you are a developer reviewing this codebase, read files in the following phas
 | Area | Control |
 |---|---|
 | Password storage | scrypt N=16384/r=8/p=1, per-user salt, `timingSafeEqual` compare |
-| Session token | 256-bit random, `HttpOnly`, `SameSite=Lax`, 30 days, SHA-256 hash stored as PK |
+| Access token | HS256 signed JWT, 15 minutes, HttpOnly cookie; secret is `AUTH_ACCESS_TOKEN_SECRET` |
+| Refresh token | 256-bit opaque token, HttpOnly cookie, 30 days, rotated on every refresh; only SHA-256 hash stored |
 | Email enumeration | Dummy hash compared when email missing → constant-time regardless |
 | Brute force | 8 failures per `email|IP` per 15 min → 429 |
 | CSRF | Non-GET `/api` requests require `Origin` to match `Host` or `CLIENT_ORIGIN` |
@@ -577,9 +582,9 @@ If you are a developer reviewing this codebase, read files in the following phas
 | JSON injection | `toJson` strips NUL characters (Postgres/jsonb rejects them) |
 | Interview isolation | `getSession` filters by `userId`; other users get 404 |
 | Error handling | `LLM_UNAVAILABLE`/`BAD_JSON` → 503 with generic retry message; stack traces never returned to client |
-| Session housekeeping | Expired `AuthSession` rows purged hourly |
-| Password change | Invalidates all other sessions (sign out everywhere) |
-| Account deletion | Cascades to sessions + interviews; saved questions keep `sessionId` NULL'd |
+| Token housekeeping | Expired `RefreshToken` rows purged hourly |
+| Password change | Invalidates all other refresh-token families (sign out everywhere else) |
+| Account deletion | Cascades to refresh tokens + interviews; saved questions keep `sessionId` NULL'd |
 
 ---
 
